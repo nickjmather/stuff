@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Splitting the Rig — voice, agents, research on one 3090</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;800&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0E0B16;
+  --surface:#171122;
+  --surface-2:#1F1730;
+  --line:#2E2440;
+  --line-soft:#241B35;
+  --ink:#EDE7F5;
+  --ink-dim:#B9AECD;
+  --muted:#8E82A6;
+
+  /* cool signal ramp — the companion to the first document's spectrogram */
+  --r1:#21556B;
+  --r2:#1E7285;
+  --r3:#1B8F92;
+  --r4:#2AA98D;
+  --r5:#4FBE7D;
+  --r6:#86CE68;
+  --r7:#BCD95A;
+  --r8:#E3D255;
+  --r9:#F0AE49;
+  --r10:#EE8244;
+  --r11:#E4604E;
+
+  --voice:#2AA98D;
+  --elastic:#E3D255;
+  --research:#EE8244;
+  --slack:#3A2F4E;
+
+  --display:'Syne',ui-sans-serif,system-ui,sans-serif;
+  --body:'IBM Plex Sans',ui-sans-serif,system-ui,-apple-system,sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,'SFMono-Regular',Menlo,monospace;
+  --pad:clamp(16px,4vw,44px);
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--body);font-size:16px;line-height:1.55;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1120px;margin:0 auto;padding:0 var(--pad)}
+
+/* hero */
+.hero{padding:clamp(40px,9vw,80px) 0 20px}
+.eyebrow{font-family:var(--mono);font-size:11px;font-weight:500;letter-spacing:.22em;text-transform:uppercase;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px 14px;margin:0 0 22px}
+.eyebrow span+span::before{content:"/";color:var(--line);margin-right:14px}
+h1{font-family:var(--display);font-weight:800;font-size:clamp(33px,8vw,80px);line-height:.94;letter-spacing:-.025em;margin:0 0 20px;max-width:16ch}
+h1 em{font-style:normal;color:var(--r4)}
+.deck{font-size:clamp(16px,2.1vw,19px);color:var(--ink-dim);max-width:64ch;margin:0 0 34px}
+.deck strong{color:var(--ink);font-weight:600}
+
+/* signature: live VRAM allocator */
+.alloc{border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:18px 18px 16px}
+.alloc-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin:0 0 12px}
+.alloc-title{font-family:var(--mono);font-size:10px;font-weight:600;letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}
+.states{display:flex;gap:6px;flex-wrap:wrap}
+.states button{
+  background:var(--surface-2);border:1px solid var(--line);color:var(--ink-dim);
+  font-family:var(--mono);font-size:11px;letter-spacing:.06em;
+  padding:7px 11px;border-radius:6px;cursor:pointer;transition:.15s;
+}
+.states button:hover{color:var(--ink);border-color:var(--r4)}
+.states button[aria-pressed="true"]{background:var(--r4);border-color:var(--r4);color:#08140F;font-weight:600}
+.states button:focus-visible{outline:2px solid var(--r7);outline-offset:2px}
+.bar{display:flex;height:56px;border-radius:6px;overflow:hidden;background:var(--slack);border:1px solid var(--line)}
+.seg{
+  display:flex;flex-direction:column;justify-content:center;padding:0 10px;
+  font-family:var(--mono);font-size:10.5px;line-height:1.3;color:#0B0710;
+  transition:flex-basis .45s cubic-bezier(.3,.8,.3,1),background .3s;
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0;
+}
+.seg b{font-size:12px;font-weight:600;display:block}
+.seg.dim{color:var(--muted)}
+.alloc-note{margin:12px 0 0;font-size:14px;color:var(--ink-dim);min-height:2.8em}
+.ticks{display:flex;justify-content:space-between;font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;color:var(--muted);margin-top:6px}
+
+/* controls */
+.controls{position:sticky;top:0;z-index:20;background:rgba(14,11,22,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);margin-top:28px}
+.controls .wrap{display:flex;gap:12px;align-items:center;padding:12px var(--pad);flex-wrap:wrap}
+#q{flex:1 1 240px;min-width:0;background:var(--surface);border:1px solid var(--line);color:var(--ink);font-family:var(--mono);font-size:13px;padding:10px 12px;border-radius:8px}
+#q::placeholder{color:var(--muted)}
+#q:focus{outline:2px solid var(--r4);outline-offset:1px;border-color:transparent}
+.count{font-family:var(--mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.reset{background:none;border:1px solid var(--line);color:var(--ink-dim);font-family:var(--mono);font-size:11px;letter-spacing:.1em;text-transform:uppercase;padding:9px 12px;border-radius:8px;cursor:pointer}
+.reset:hover{border-color:var(--r4);color:var(--ink)}
+.reset:focus-visible{outline:2px solid var(--r4);outline-offset:2px}
+
+/* notes */
+.note{border:1px solid var(--line);border-left:3px solid var(--r9);background:var(--surface);border-radius:4px;padding:18px 20px;margin:34px 0 0;max-width:80ch}
+.note h3{font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.18em;text-transform:uppercase;color:var(--r9);margin:0 0 8px}
+.note p{margin:0 0 10px;color:var(--ink-dim);font-size:15px}
+.note p:last-child{margin-bottom:0}
+
+/* sections */
+.sec{padding:clamp(44px,7vw,72px) 0 0;scroll-margin-top:70px}
+.sec-head{display:flex;gap:16px;align-items:baseline;margin:0 0 4px}
+.sec-num{font-family:var(--mono);font-size:12px;font-weight:600;letter-spacing:.1em;color:var(--sc,var(--r4));flex:none;padding-top:6px}
+.sec h2{font-family:var(--display);font-weight:600;font-size:clamp(24px,4vw,38px);line-height:1.06;letter-spacing:-.02em;margin:0}
+.sec-sub{color:var(--ink-dim);margin:10px 0 22px 40px;max-width:66ch;font-size:15px}
+.rule{height:2px;background:var(--sc,var(--r4));opacity:.75;margin:0 0 18px}
+
+/* tables */
+table{width:100%;border-collapse:collapse;font-size:14.5px}
+thead th{font-family:var(--mono);font-size:10px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);text-align:left;padding:0 14px 10px 0;border-bottom:1px solid var(--line)}
+tbody td{padding:14px 14px 14px 0;border-bottom:1px solid var(--line-soft);vertical-align:top;color:var(--ink-dim)}
+tbody tr:hover td{background:var(--surface)}
+td.name{color:var(--ink);font-family:var(--mono);font-weight:600;font-size:13.5px;width:21%;padding-left:12px;border-left:2px solid transparent}
+tbody tr:hover td.name{border-left-color:var(--sc,var(--r4))}
+td.what{width:33%}
+.tag{display:inline-block;font-family:var(--mono);font-size:9.5px;font-weight:500;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line);border-radius:3px;padding:1px 5px;margin-top:6px}
+.tag.pin{color:var(--voice);border-color:#1d5a4b}
+.tag.ela{color:var(--elastic);border-color:#5b5225}
+.tag.res{color:var(--research);border-color:#5d3620}
+b.hi{color:var(--ink);font-weight:600}
+code{font-family:var(--mono);font-size:12.5px;background:var(--surface-2);border:1px solid var(--line);border-radius:3px;padding:1px 5px;color:var(--r7)}
+
+/* code block */
+pre{
+  background:var(--surface);border:1px solid var(--line);border-left:2px solid var(--sc,var(--r4));
+  border-radius:6px;padding:16px;overflow-x:auto;
+  font-family:var(--mono);font-size:12.5px;line-height:1.7;color:var(--ink-dim);margin:0 0 18px;
+}
+pre .c{color:var(--muted)}
+pre .k{color:var(--r5)}
+
+footer{margin-top:clamp(56px,8vw,90px);border-top:1px solid var(--line);padding:26px 0 60px;color:var(--muted);font-size:13px}
+footer p{margin:0 0 8px;max-width:72ch}
+.hidden{display:none !important}
+
+@media (max-width:760px){
+  table,thead,tbody,tr,td{display:block;width:auto}
+  thead{display:none}
+  tbody tr{background:var(--surface);border:1px solid var(--line);border-left:2px solid var(--sc,var(--r4));border-radius:8px;padding:14px;margin:0 0 12px}
+  tbody tr:hover td{background:none}
+  tbody td{border:none;padding:0 0 10px}
+  tbody td:last-child{padding-bottom:0}
+  td.name{width:auto;padding-left:0;border-left:none;font-size:15px;margin-bottom:4px}
+  td.what{width:auto}
+  td[data-l]:not(.name)::before{content:attr(data-l);display:block;font-family:var(--mono);font-size:9px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);margin-bottom:3px}
+  .sec-sub{margin-left:0}
+  .seg{font-size:9px;padding:0 6px}
+  .seg b{font-size:10.5px}
+  .seg.tiny{padding:0}
+  .seg.tiny b, .seg.tiny{font-size:0;line-height:0}
+}
+@media (max-width:520px){
+  #q{flex:1 1 auto;flex-basis:0}
+  .count{display:none}
+  .controls .wrap{flex-wrap:nowrap}
+}
+@media (prefers-reduced-motion:reduce){ .seg{transition:none} }
+</style>
+</head>
+<body>
+
+<header class="hero wrap">
+  <p class="eyebrow"><span>Rig manifest II</span><span>24GB, three ways</span><span>Voice · Agents · Research</span></p>
+  <h1>Splitting <em>one GPU</em> three ways</h1>
+  <p class="deck">Voice has to be there the instant you speak. Agents need a model sometimes and nothing the rest of the time. Research wants everything that's left. <strong>A 3090 can't be partitioned in hardware, so the split has to be policy — and policy only works if something enforces it.</strong> This is that setup, plus a Docker stack you can actually run.</p>
+
+  <div class="alloc">
+    <div class="alloc-top">
+      <span class="alloc-title">VRAM · 24,576 MB</span>
+      <div class="states" id="states"></div>
+    </div>
+    <div class="bar" id="bar"></div>
+    <div class="ticks"><span>0</span><span>8 GB</span><span>16 GB</span><span>24 GB</span></div>
+    <p class="alloc-note" id="allocNote"></p>
+  </div>
+</header>
+
+<div class="controls">
+  <div class="wrap">
+    <input id="q" type="search" placeholder="Filter — try: pinned, agent, train, isolation, queue…" autocomplete="off" aria-label="Filter">
+    <span class="count" id="count"></span>
+    <button class="reset" id="reset" type="button">Clear</button>
+  </div>
+</div>
+
+<main class="wrap">
+
+  <div class="note">
+    <h3>The one number everything hangs off</h3>
+    <p>Distil-Whisper large-v3 in fp16 plus a Qwen3-8B cleanup model at Q5 with 16k context comes to roughly <b class="hi">9 GB, permanently</b>. That leaves about 13.5 GB elastic and 1.5 GB of slack for CUDA context and fragmentation.</p>
+    <p>Every decision below follows from that. If you'd rather have 17 GB free for training, drop the cleanup model to a 4B and run Whisper in int8 — the pinned tier falls to about 4.5 GB and dictation quality barely moves. It's a genuine dial, not a fixed cost.</p>
+  </div>
+
+  <!-- 01 -->
+  <section class="sec" id="s1" style="--sc:var(--r1)">
+    <div class="sec-head"><span class="sec-num">01</span><h2>The three tiers</h2></div>
+    <p class="sec-sub">Everything on this machine belongs to exactly one of these. The distinction that matters isn't what a service does — it's what happens when something else wants its memory.</p>
+    <div class="rule"></div>
+    <table>
+      <thead><tr><th>Tier</th><th>Rule</th><th>What lives there and why</th></tr></thead>
+      <tbody>
+        <tr><td class="name">Pinned <span class="tag pin">~9 GB</span></td><td class="what" data-l="Rule">Never unloaded, never negotiable</td><td data-l="Why">Speech recognition and the dictation cleanup model. A cold start is fifteen seconds; that's fine for a chatbot and unusable for something you talk to. These get their own containers and are deliberately kept out of any swapping system.</td></tr>
+        <tr><td class="name">Elastic <span class="tag ela">~13.5 GB</span></td><td class="what" data-l="Rule">Loads on demand, unloads on a timer</td><td data-l="Why">Agent models. You use one for two minutes then ignore it for three hours, so it should not be sitting on 13 GB the whole time. A ten-minute idle timeout gets you most of the day's GPU back.</td></tr>
+        <tr><td class="name">Research <span class="tag res">whatever's left</span></td><td class="what" data-l="Rule">Asks permission, waits its turn</td><td data-l="Why">Training runs and batch jobs. These want maximum memory and don't care about latency, which makes them the easiest tier to schedule around everything else.</td></tr>
+        <tr><td class="name">Heavy</td><td class="what" data-l="Rule">Requires standing the elastic tier down</td><td data-l="Why">ComfyUI with a large diffusion model, a full fine-tune, anything over 15 GB. Explicitly a mode you switch into, not something that starts by accident.</td></tr>
+        <tr><td class="name">CPU-only</td><td class="what" data-l="Rule">Never touches the GPU</td><td data-l="Why">Postgres, Redis, n8n, the agent runtimes themselves, orchestration. Your 5950X has sixteen cores that are otherwise idle — put everything here that possibly can go here.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 02 -->
+  <section class="sec" id="s2" style="--sc:var(--r2)">
+    <div class="sec-head"><span class="sec-num">02</span><h2>Pinned: the voice tier</h2></div>
+    <p class="sec-sub">The NikoNatter stack, running as a service rather than an app. Pick one row from each group; the sizes are real measured footprints, not parameter counts.</p>
+    <div class="rule"></div>
+    <table>
+      <thead><tr><th>Component</th><th>Footprint</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td class="name">distil-whisper large-v3</td><td class="what" data-l="Footprint">~1.5 GB fp16</td><td data-l="Notes"><b class="hi">The default pick.</b> Six times faster than large-v3 with almost no accuracy cost on clean English. Latency low enough that transcription finishes before you've stopped talking.</td></tr>
+        <tr><td class="name">Parakeet TDT 0.6B</td><td class="what" data-l="Footprint">~1.2 GB</td><td data-l="Notes">NVIDIA's model, faster still and excellent on English, with word-level timestamps. Weaker on accents and non-English. Worth benchmarking against your own voice.</td></tr>
+        <tr><td class="name">faster-whisper large-v3</td><td class="what" data-l="Footprint">~3 GB fp16 / ~1.6 GB int8</td><td data-l="Notes">The accuracy ceiling and the multilingual option. int8 quantisation costs surprisingly little; try it before paying for fp16.</td></tr>
+        <tr><td class="name">Silero VAD</td><td class="what" data-l="Footprint">negligible, CPU</td><td data-l="Notes">Voice activity detection so you only run the ASR on actual speech. Cuts GPU work by an order of magnitude in a session where you talk 10% of the time.</td></tr>
+        <tr><td class="name">Qwen3-8B Q5_K_M</td><td class="what" data-l="Footprint">~6 GB @ 16k ctx</td><td data-l="Notes">The cleanup model — punctuation, disfluency removal, formatting, your vocabulary. Generous. Drop to Q4 to save 1 GB.</td></tr>
+        <tr><td class="name">Qwen3-4B Q6_K</td><td class="what" data-l="Footprint">~3.5 GB</td><td data-l="Notes">Very nearly as good at cleanup, which is a narrow task. Choose this if you want the research tier to have room.</td></tr>
+        <tr><td class="name">Custom vocabulary</td><td class="what" data-l="Footprint">—</td><td data-l="Notes">Initial-prompt biasing on the ASR plus a system prompt on the cleanup model. This is what makes it recognise "djent", "OKLCH", "Supabase" and every band name you use.</td></tr>
+        <tr><td class="name">Kokoro / Piper TTS</td><td class="what" data-l="Footprint">~0.5 GB / CPU</td><td data-l="Notes">Optional return path. If the agent tier is going to talk back, Piper on CPU is enough and keeps VRAM free.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 03 -->
+  <section class="sec" id="s3" style="--sc:var(--r3)">
+    <div class="sec-head"><span class="sec-num">03</span><h2>Elastic: serving models to agents</h2></div>
+    <p class="sec-sub">One endpoint, several models, none of them resident unless in use. The config file that does this is in the download.</p>
+    <div class="rule"></div>
+    <table>
+      <thead><tr><th>Piece</th><th>What it does</th><th>How to set it</th></tr></thead>
+      <tbody>
+        <tr><td class="name">llama-swap</td><td class="what" data-l="What it does">Loads and unloads models behind one OpenAI-compatible URL</td><td data-l="How">The core of the elastic tier. Use <code>groups</code> with <code>exclusive: true</code> so two large models can never be resident at once — that single setting prevents most out-of-memory crashes.</td></tr>
+        <tr><td class="name">TTL</td><td class="what" data-l="What it does">Idle unload timer</td><td data-l="How">600 seconds is the sweet spot. Short enough that the GPU is free most of the day, long enough that a working session doesn't pay reload costs repeatedly.</td></tr>
+        <tr><td class="name">Qwen3-Coder-30B-A3B</td><td class="what" data-l="What it does">The everyday agent model <span class="tag ela">~13 GB Q4</span></td><td data-l="How">Mixture of experts with about 3B active, so it responds like a small model while knowing like a large one. Best local option for agent work in 24 GB.</td></tr>
+        <tr><td class="name">Qwen2.5-VL-7B</td><td class="what" data-l="What it does">Vision <span class="tag ela">~7 GB</span></td><td data-l="How">Screenshots, scanned pages, UI critique, comic panels. Small enough to co-exist with the pinned tier without displacing anything.</td></tr>
+        <tr><td class="name">A 4B at high parallelism</td><td class="what" data-l="What it does">Bulk classification <span class="tag ela">~4 GB</span></td><td data-l="How">With <code>--parallel 8 --cont-batching</code> this will chew through tens of thousands of short items an hour. The right tool for tagging a library or moderating a backlog.</td></tr>
+        <tr><td class="name">KV cache quantisation</td><td class="what" data-l="What it does">Shrinks context memory</td><td data-l="How"><code>--cache-type-k q8_0 --cache-type-v q8_0</code> roughly halves the cost of a long context for a quality difference you will not notice.</td></tr>
+        <tr><td class="name">LiteLLM</td><td class="what" data-l="What it does">One gateway in front of local and hosted models</td><td data-l="How">Everything speaks to LiteLLM. Swap Claude for a local model by changing a config line rather than editing every client, and get per-project spend tracking for free.</td></tr>
+        <tr><td class="name">vLLM</td><td class="what" data-l="What it does">Throughput-oriented alternative <span class="tag res">research</span></td><td data-l="How">Better than llama.cpp when you're pushing thousands of requests, worse at sharing a GPU. Bring it up for a batch job, take it down after.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 04 -->
+  <section class="sec" id="s4" style="--sc:var(--r4)">
+    <div class="sec-head"><span class="sec-num">04</span><h2>Agent hosting: the array</h2></div>
+    <p class="sec-sub">Broadly in order of how much judgement they're allowed to exercise. The unglamorous ones near the bottom will do more of your actual work than the ones near the top.</p>
+    <div class="rule"></div>
+    <table>
+      <thead><tr><th>Runtime</th><th>Shape</th><th>What it's genuinely good for</th></tr></thead>
+      <tbody>
+        <tr><td class="name">Claude Code (headless)</td><td class="what" data-l="Shape">CLI and SDK, non-interactive mode</td><td data-l="Good for"><b class="hi">The most capable agent you can host.</b> Runs as a scheduled job with <code>-p</code> for one-shot prompts, reads a CLAUDE.md, uses MCP tools. Point it at a repo overnight and read the diff in the morning.</td></tr>
+        <tr><td class="name">OpenClaw</td><td class="what" data-l="Shape">Persistent proactive agent, messaging front end</td><td data-l="Good for">Things that should reach you rather than wait for you. Telegram or WhatsApp as the interface. Give it the least access you can bear.</td></tr>
+        <tr><td class="name">Goose</td><td class="what" data-l="Shape">Local-first agent from Block</td><td data-l="Good for">Runs against any model including your local ones, extension system built on MCP. Good when you want an agent that never phones home.</td></tr>
+        <tr><td class="name">OpenHands</td><td class="what" data-l="Shape">Sandboxed software-engineering agent</td><td data-l="Good for">Longer autonomous coding tasks in a container with its own browser and shell. Heavier and more autonomous than Claude Code; supervise accordingly.</td></tr>
+        <tr><td class="name">Aider</td><td class="what" data-l="Shape">Repo-aware pair programmer</td><td data-l="Good for">Tight, predictable edits with git commits per change. Less agentic and more controllable, which is often what you want.</td></tr>
+        <tr><td class="name">LangGraph</td><td class="what" data-l="Shape">Graph-based agent framework</td><td data-l="Good for">When you want to define the state machine yourself rather than hope the model finds it. Checkpointing means a run can resume after a crash.</td></tr>
+        <tr><td class="name">CrewAI / AG2</td><td class="what" data-l="Shape">Multi-agent role frameworks</td><td data-l="Good for">Research pipelines where distinct roles genuinely help. Be sceptical — most "multi-agent" problems are one agent and a loop.</td></tr>
+        <tr><td class="name">Letta</td><td class="what" data-l="Shape">Agents with managed long-term memory</td><td data-l="Good for">Assistants that need to accumulate context over months. The memory architecture is the product.</td></tr>
+        <tr><td class="name">Dify / Flowise</td><td class="what" data-l="Shape">Visual agent and RAG builders</td><td data-l="Good for">Standing up a document-answering service over your own archives without writing code. Self-hosted, both fine in Docker.</td></tr>
+        <tr><td class="name">n8n</td><td class="what" data-l="Shape">Visual workflow automation with AI nodes</td><td data-l="Good for"><b class="hi">The workhorse.</b> Anything with a trigger and defined steps. Deterministic, debuggable, and it will not decide to do something creative at 3am.</td></tr>
+        <tr><td class="name">Windmill / Kestra</td><td class="what" data-l="Shape">Script-first orchestration</td><td data-l="Good for">When n8n's node model starts fighting you and you'd rather write Python or TypeScript with a scheduler and UI around it.</td></tr>
+        <tr><td class="name">Prefect</td><td class="what" data-l="Shape">Python-native flow orchestration</td><td data-l="Good for">Research pipelines. Retries, caching, observability, and it treats a GPU job as a first-class unit of work.</td></tr>
+        <tr><td class="name">MCP servers</td><td class="what" data-l="Shape">Tool protocol</td><td data-l="Good for">The connective tissue. Write one MCP server for your Supabase, your sample library or your comic database and every agent above can use it.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 05 -->
+  <section class="sec" id="s5" style="--sc:var(--r5)">
+    <div class="sec-head"><span class="sec-num">05</span><h2>Arbitration: making the split real</h2></div>
+    <p class="sec-sub">The part most single-box setups skip, and the reason they fall over. Without this, a training job you queued at lunchtime will kill your dictation at dinner.</p>
+    <div class="rule"></div>
+    <table>
+      <thead><tr><th>Mechanism</th><th>What it solves</th><th>How</th></tr></thead>
+      <tbody>
+        <tr><td class="name">GPU lease broker</td><td class="what" data-l="Solves">Two things wanting the same memory</td><td data-l="How"><b class="hi">The keystone.</b> A tiny service holding a Redis lock. A research job requests N megabytes, the broker tells llama-swap to unload, waits for the VRAM to actually free, then grants a lease. Perhaps eighty lines of Python; included as a stub in the stack.</td></tr>
+        <tr><td class="name">Dictation interlock</td><td class="what" data-l="Solves">Training making your voice input stutter</td><td data-l="How">VRAM is partitionable by policy but compute is time-sliced, so a saturating job adds latency to everything. Have the dictation client set a Redis flag while the mic is hot, and have the broker refuse or pause leases while it's set.</td></tr>
+        <tr><td class="name">CUDA MPS</td><td class="what" data-l="Solves">Softer version of the same problem</td><td data-l="How"><code>CUDA_MPS_ACTIVE_THREAD_PERCENTAGE</code> caps a process at a share of the SMs. Cap research at 70% and inference stays responsive. Fiddly to set up, effective when it works.</td></tr>
+        <tr><td class="name">Task spooler</td><td class="what" data-l="Solves">Queueing without infrastructure</td><td data-l="How"><code>ts</code> is a one-line-install serial job queue. Genuinely the fastest way to stop yourself running two training jobs at once, and it does 90% of what a scheduler does.</td></tr>
+        <tr><td class="name">Compose profiles</td><td class="what" data-l="Solves">Switching modes cleanly</td><td data-l="How">Tiers are profiles. <code>docker compose --profile agents down</code> is your "free the GPU" command, and it's one line rather than a checklist.</td></tr>
+        <tr><td class="name">Memory fraction caps</td><td class="what" data-l="Solves">Runaway allocation in a notebook</td><td data-l="How"><code>torch.cuda.set_per_process_memory_fraction(0.55)</code> at the top of a notebook makes it fail fast instead of taking the whole card down with it.</td></tr>
+        <tr><td class="name">Power limit</td><td class="what" data-l="Solves">Transient shutdowns under mixed load</td><td data-l="How"><code>nvidia-smi -pl 280</code>. Given this machine's history of random power-offs, running a 24/7 mixed workload at stock 350W is asking for the fault to come back.</td></tr>
+        <tr><td class="name">Ordered startup</td><td class="what" data-l="Solves">Boot-time races for VRAM</td><td data-l="How">Pinned tier first with a healthcheck, elastic tier second, research never on boot. Otherwise a reboot occasionally comes back with no room for the voice models.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 06 -->
+  <section class="sec" id="s6" style="--sc:var(--r6)">
+    <div class="sec-head"><span class="sec-num">06</span><h2>The Docker stack</h2></div>
+    <p class="sec-sub">Twenty services across four profiles. The compose file is in the download and is meant to be edited, not adopted wholesale.</p>
+    <div class="rule"></div>
+    <table>
+      <thead><tr><th>Service</th><th>Profile</th><th>Role</th></tr></thead>
+      <tbody>
+        <tr><td class="name">tailscale</td><td class="what" data-l="Profile">pinned</td><td data-l="Role">Sidecar giving the whole stack a tailnet identity, with TLS via Tailscale Serve. Nothing needs to be exposed to your actual network.</td></tr>
+        <tr><td class="name">stt</td><td class="what" data-l="Profile">pinned <span class="tag pin">GPU</span></td><td data-l="Role">Speech recognition with TTL set to never unload. OpenAI-compatible, so any client that can talk to Whisper's API can talk to it.</td></tr>
+        <tr><td class="name">cleanup-llm</td><td class="what" data-l="Profile">pinned <span class="tag pin">GPU</span></td><td data-l="Role">Its own llama.cpp server, fixed layers, no swapping. Kept out of llama-swap on purpose so nothing can evict it mid-sentence.</td></tr>
+        <tr><td class="name">postgres</td><td class="what" data-l="Profile">pinned</td><td data-l="Role">pgvector image, several databases. Backs LiteLLM, n8n, experiment tracking and every embedding project you run.</td></tr>
+        <tr><td class="name">redis</td><td class="what" data-l="Profile">pinned</td><td data-l="Role">Job queues, the GPU lease lock, the dictation-active flag.</td></tr>
+        <tr><td class="name">gpu-lease</td><td class="what" data-l="Profile">pinned</td><td data-l="Role">The arbitration service from the previous section. Small, and the thing that makes everything else safe to run unattended.</td></tr>
+        <tr><td class="name">llama-swap</td><td class="what" data-l="Profile">agents <span class="tag ela">GPU</span></td><td data-l="Role">The elastic model server. Exclusive groups, TTL unloading, nothing preloaded at boot.</td></tr>
+        <tr><td class="name">litellm</td><td class="what" data-l="Profile">agents</td><td data-l="Role">Single gateway to local and hosted models, with keys, budgets and logging per project.</td></tr>
+        <tr><td class="name">open-webui</td><td class="what" data-l="Profile">agents</td><td data-l="Role">A private chat interface on the tailnet, wired to both the gateway and your own speech recognition.</td></tr>
+        <tr><td class="name">n8n</td><td class="what" data-l="Profile">agents</td><td data-l="Role">Scheduled and event-driven automation. CPU only.</td></tr>
+        <tr><td class="name">agent</td><td class="what" data-l="Profile">agents</td><td data-l="Role">Your own image with Claude Code or OpenClaw inside. Read-only root, capabilities dropped, isolated network, one writable workspace, no Docker socket.</td></tr>
+        <tr><td class="name">lab</td><td class="what" data-l="Profile">research <span class="tag res">GPU</span></td><td data-l="Role">PyTorch notebook with corpora mounted read-only and a shared model cache. Where experiments start.</td></tr>
+        <tr><td class="name">mlflow</td><td class="what" data-l="Profile">research</td><td data-l="Role">Experiment tracking. Not optional once you have more than about five runs to compare.</td></tr>
+        <tr><td class="name">worker</td><td class="what" data-l="Profile">research <span class="tag res">GPU</span></td><td data-l="Role">Queue consumer for long training jobs. Asks the lease broker before touching the GPU.</td></tr>
+        <tr><td class="name">comfyui</td><td class="what" data-l="Profile">heavy <span class="tag res">GPU</span></td><td data-l="Role">Diffusion work. Expects the elastic tier to be down; a large model plus the pinned tier will not both fit.</td></tr>
+        <tr><td class="name">dcgm + prometheus + grafana</td><td class="what" data-l="Profile">watch</td><td data-l="Role">VRAM, temperature, power and utilisation over time. The only way to know whether your tier policy is actually holding.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 07 -->
+  <section class="sec" id="s7" style="--sc:var(--r7)">
+    <div class="sec-head"><span class="sec-num">07</span><h2>Driving it</h2></div>
+    <p class="sec-sub">Five commands cover normal life.</p>
+    <div class="rule"></div>
+<pre><span class="c"># daily driver — voice always up, agents elastic</span>
+docker compose --profile pinned --profile agents up -d
+
+<span class="c"># start a research session alongside (13.5GB elastic still contested)</span>
+docker compose --profile research up -d
+
+<span class="c"># free the GPU properly before a long training run</span>
+docker compose --profile agents down
+
+<span class="c"># heavy mode — diffusion, big fine-tunes; voice stays up</span>
+docker compose --profile agents down &amp;&amp; docker compose --profile heavy up -d
+
+<span class="c"># what is actually on the card right now</span>
+nvidia-smi --query-compute-apps=pid,used_memory,process_name --format=csv</pre>
+    <table>
+      <thead><tr><th>Habit</th><th>Why</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td class="name">Never preload</td><td class="what" data-l="Why">Idle models are the main cause of "no room to train"</td><td data-l="Detail">A cold start is fifteen seconds. Occupying 13 GB all day to save that is a bad trade on a single-GPU box.</td></tr>
+        <tr><td class="name">One shared model cache</td><td class="what" data-l="Why">Duplicate weights eat hundreds of gigabytes</td><td data-l="Detail">A single named volume for the Hugging Face cache, mounted into every GPU container. Set <code>HF_HOME</code> consistently.</td></tr>
+        <tr><td class="name">Corpora mounted read-only</td><td class="what" data-l="Why">One bad line in a notebook can delete a dataset</td><td data-l="Detail"><code>:ro</code> on every data mount. Outputs go to a separate artifacts volume.</td></tr>
+        <tr><td class="name">Pin image digests</td><td class="what" data-l="Why"><code>:latest</code> will break the stack at the worst time</td><td data-l="Detail">Especially CUDA base images, where a minor bump can mismatch your host driver.</td></tr>
+        <tr><td class="name">Healthcheck the voice tier</td><td class="what" data-l="Why">Silent ASR failure is hard to notice</td><td data-l="Detail">A failing healthcheck should restart the container and tell you. You'll otherwise discover it mid-sentence.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 08 -->
+  <section class="sec" id="s8" style="--sc:var(--r8)">
+    <div class="sec-head"><span class="sec-num">08</span><h2>Research: what 24GB can actually train</h2></div>
+    <p class="sec-sub">Broadly across art and music, not just your current projects. The constraint worth internalising: 24 GB is generous for fine-tuning and for models under about 1B parameters trained from scratch, and hopeless for anything frontier — which is fine, because almost nothing interesting in generative art is frontier-scale.</p>
+    <div class="rule"></div>
+    <table>
+      <thead><tr><th>Direction</th><th>Feasibility here</th><th>What you'd run</th></tr></thead>
+      <tbody>
+        <tr><td class="name">Diffusion fine-tuning</td><td class="what" data-l="Feasibility">Comfortable — LoRA in hours, full fine-tune of SDXL just possible</td><td data-l="Run">kohya_ss or diffusers with 8-bit optimisers. Train a look, a hand, a material, a printing process. The most immediately gratifying thing on this list.</td></tr>
+        <tr><td class="name">Audio autoencoders</td><td class="what" data-l="Feasibility">Comfortable — days, not weeks</td><td data-l="Run">RAVE and DAC train from scratch on a 3090 given a few hours of audio. A learned latent space of your own material is a genuinely new instrument.</td></tr>
+        <tr><td class="name">Small music transformers</td><td class="what" data-l="Feasibility">Comfortable at 100M–500M params</td><td data-l="Run">Symbolic models over MIDI corpora. Sequence models learn rhythm and voice-leading fast; you don't need scale for structure.</td></tr>
+        <tr><td class="name">Neural style and filters</td><td class="what" data-l="Feasibility">Trivial</td><td data-l="Run">pix2pix, CycleGAN, differentiable filter stacks in Kornia. Minutes to hours. The fastest loop between idea and result.</td></tr>
+        <tr><td class="name">Video generation</td><td class="what" data-l="Feasibility">Inference yes, training no</td><td data-l="Run">LTX-Video and Wan variants run in 24 GB for short clips. Fine-tuning them wants far more memory; LoRA on top is the realistic path.</td></tr>
+        <tr><td class="name">Text-to-3D and splats</td><td class="what" data-l="Feasibility">Comfortable</td><td data-l="Run">Gaussian splat scenes train in minutes to an hour. TRELLIS and Hunyuan3D generate meshes from images within budget.</td></tr>
+        <tr><td class="name">Voice cloning and TTS</td><td class="what" data-l="Feasibility">Comfortable</td><td data-l="Run">F5-TTS and XTTS fine-tune on modest data. Useful for narration, and interesting as raw material rather than as a party trick.</td></tr>
+        <tr><td class="name">Embedding and retrieval</td><td class="what" data-l="Feasibility">Trivial</td><td data-l="Run">Fine-tune CLIP or CLAP on your own domain — comics, gear photos, a genre. A specialised embedding beats a general one badly on a narrow corpus.</td></tr>
+        <tr><td class="name">LLM fine-tuning</td><td class="what" data-l="Feasibility">QLoRA to about 32B, full fine-tune to about 3B</td><td data-l="Run">Unsloth or axolotl. Roughly twice as fast and half the memory of naive approaches. Worth it for a model that writes in your voice or knows your codebase.</td></tr>
+        <tr><td class="name">Sonification and cross-modal</td><td class="what" data-l="Feasibility">Trivial, and underexplored</td><td data-l="Run">Mapping between image and audio latent spaces. Almost nobody works here, the compute cost is negligible, and the results are strange in a productive way.</td></tr>
+        <tr><td class="name">Real-time inference</td><td class="what" data-l="Feasibility">Comfortable</td><td data-l="Run">StreamDiffusion and TensorRT give you interactive-rate image generation. Combined with TouchDesigner this becomes a performance instrument rather than a render farm.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 09 -->
+  <section class="sec" id="s9" style="--sc:var(--r9)">
+    <div class="sec-head"><span class="sec-num">09</span><h2>Data, corpora and artifacts</h2></div>
+    <p class="sec-sub">The part that quietly consumes a terabyte and then becomes impossible to reason about.</p>
+    <div class="rule"></div>
+    <table>
+      <thead><tr><th>Tool</th><th>What it is</th><th>What you'd use it for</th></tr></thead>
+      <tbody>
+        <tr><td class="name">WebDataset</td><td class="what" data-l="What it is">Sharded tar files for streaming training data</td><td data-l="Use for">Stops millions of small files destroying your filesystem and your dataloader. The standard format for image and audio training at any scale.</td></tr>
+        <tr><td class="name">DuckDB + Parquet</td><td class="what" data-l="What it is">In-process analytical database</td><td data-l="Use for">Querying metadata across millions of rows on your laptop-sized machine. Replaces most of the reasons you'd reach for Postgres in research.</td></tr>
+        <tr><td class="name">LanceDB</td><td class="what" data-l="What it is">Vector database designed for multimodal data</td><td data-l="Use for">Embeddings alongside the audio or image they came from, with versioning. Better fit than pgvector when the vectors outnumber the rows in your app database.</td></tr>
+        <tr><td class="name">pgvector</td><td class="what" data-l="What it is">Vector search inside Postgres</td><td data-l="Use for">Anything that has to serve a live application. You're already running it under Supabase.</td></tr>
+        <tr><td class="name">DVC</td><td class="what" data-l="What it is">Git for datasets and models</td><td data-l="Use for">Knowing which corpus produced which checkpoint six months later. Tedious to adopt, indispensable at the point you need it.</td></tr>
+        <tr><td class="name">MinIO</td><td class="what" data-l="What it is">Self-hosted S3-compatible storage</td><td data-l="Use for">Artifact storage that behaves like the cloud, so research code written here runs elsewhere unchanged.</td></tr>
+        <tr><td class="name">Kopia / restic</td><td class="what" data-l="What it is">Deduplicating encrypted backup</td><td data-l="Use for">Back up configuration, databases and notebooks. Do not back up model weights — they're re-downloadable and they're 90% of your disk.</td></tr>
+        <tr><td class="name">ZFS or Btrfs</td><td class="what" data-l="What it is">Snapshotting filesystems</td><td data-l="Use for">Instant rollback before a destructive batch job. Cheaper than backups for the "I meant to write to the other folder" class of mistake.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 10 -->
+  <section class="sec" id="s10" style="--sc:var(--r10)">
+    <div class="sec-head"><span class="sec-num">10</span><h2>Isolation and watching</h2></div>
+    <p class="sec-sub">An agent with shell access and a persistent schedule is a different security proposition from a chat window. Treat it as one.</p>
+    <div class="rule"></div>
+    <table>
+      <thead><tr><th>Measure</th><th>Threat</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td class="name">No Docker socket</td><td class="what" data-l="Threat">Container escape to root on the host</td><td data-l="Detail"><b class="hi">The single most important line.</b> Mounting <code>/var/run/docker.sock</code> into an agent container hands it the entire machine. Every tutorial that suggests it is wrong.</td></tr>
+        <tr><td class="name">Read-only root</td><td class="what" data-l="Threat">Persistence after a bad instruction</td><td data-l="Detail"><code>read_only: true</code> with a tmpfs for scratch and one writable workspace mount. The agent can work; it can't rewrite itself.</td></tr>
+        <tr><td class="name">Egress allowlist</td><td class="what" data-l="Threat">Data leaving via a prompt injection</td><td data-l="Detail">A proxy in front of the sandbox network that only permits the domains you name. Prompt injection through a fetched web page is the realistic attack, not a malicious model.</td></tr>
+        <tr><td class="name">Dropped capabilities</td><td class="what" data-l="Threat">Privilege escalation</td><td data-l="Detail"><code>cap_drop: [ALL]</code> plus <code>no-new-privileges</code>. Costs nothing, removes a whole class of problem.</td></tr>
+        <tr><td class="name">Resource limits</td><td class="what" data-l="Threat">A runaway loop taking the box down</td><td data-l="Detail">Memory and CPU caps on every agent container. An agent in a retry loop will otherwise consume all 64 GB cheerfully.</td></tr>
+        <tr><td class="name">Separate credentials</td><td class="what" data-l="Threat">Blast radius</td><td data-l="Detail">The agent gets its own scoped keys and its own database user, never yours. Revocable independently and traceable in logs.</td></tr>
+        <tr><td class="name">DCGM + Grafana</td><td class="what" data-l="Threat">Silent policy drift</td><td data-l="Detail">Graph VRAM by process over a week. You'll immediately see the model that never unloads and the job that starts at the wrong time.</td></tr>
+        <tr><td class="name">nvtop / nvitop</td><td class="what" data-l="Threat">—</td><td data-l="Detail">Live per-process GPU view in a terminal. The first thing to open when something is unexpectedly slow.</td></tr>
+        <tr><td class="name">Uptime Kuma</td><td class="what" data-l="Threat">Not noticing the voice tier died</td><td data-l="Detail">Pings every endpoint, notifies on failure. Trivial to run, and it catches the failure mode you'd otherwise find at the worst moment.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 11 -->
+  <section class="sec" id="s11" style="--sc:var(--r11)">
+    <div class="sec-head"><span class="sec-num">11</span><h2>What will actually bite you</h2></div>
+    <p class="sec-sub">Ranked roughly by how soon you'll meet it.</p>
+    <div class="rule"></div>
+    <table>
+      <thead><tr><th>Problem</th><th>Symptom</th><th>What to do</th></tr></thead>
+      <tbody>
+        <tr><td class="name">Compute contention</td><td class="what" data-l="Symptom">Dictation lags badly while a job runs, despite plenty of free VRAM</td><td data-l="Fix">Memory is partitionable; compute is time-sliced. This is the surprise everyone hits. The dictation interlock in section 05 is the fix — or accept it and don't train while you're talking.</td></tr>
+        <tr><td class="name">VRAM fragmentation</td><td class="what" data-l="Symptom">Out of memory with 3 GB apparently free</td><td data-l="Fix">Long-lived processes fragment the allocator. Restart the elastic tier rather than debugging it; <code>PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True</code> helps on the research side.</td></tr>
+        <tr><td class="name">WSL2 memory reporting</td><td class="what" data-l="Symptom">Tools disagree about how much VRAM is in use</td><td data-l="Fix">Reporting under WSL2 is less reliable than on bare metal. Trust <code>nvidia-smi</code> run from Windows over anything inside the container.</td></tr>
+        <tr><td class="name">Driver and CUDA mismatch</td><td class="what" data-l="Symptom">A container that worked yesterday can't see the GPU</td><td data-l="Fix">Almost always an image that moved to a newer CUDA than your host driver supports. Pin digests; upgrade the driver deliberately, not accidentally.</td></tr>
+        <tr><td class="name">Model file sprawl</td><td class="what" data-l="Symptom">The disk is full and nobody knows what any of it is</td><td data-l="Fix">One cache volume, a naming convention, and a quarterly cull. GGUFs and diffusion checkpoints accumulate faster than you'd believe.</td></tr>
+        <tr><td class="name">The 3090's power draw</td><td class="what" data-l="Symptom">Random shutdowns return under sustained load</td><td data-l="Fix">You've had this fault before. Power-limit the card, verify the PCIe cables are on separate rails, and stress-test for an hour before trusting it unattended.</td></tr>
+        <tr><td class="name">Thermals in a closed case</td><td class="what" data-l="Symptom">Throttling after twenty minutes of training</td><td data-l="Fix">A 3090 under a continuous load is a very different thermal problem from gaming. Watch memory junction temperature specifically, not just core.</td></tr>
+        <tr><td class="name">Agent scope creep</td><td class="what" data-l="Symptom">You no longer know what runs at 3am or why</td><td data-l="Fix">Every scheduled agent gets a written purpose and an expiry date you actually review. The failure here is organisational, not technical.</td></tr>
+        <tr><td class="name">Backup gap</td><td class="what" data-l="Symptom">A rebuild loses six months of configuration</td><td data-l="Fix">The compose file, config directory and databases are the irreplaceable part and they're tiny. Back those up nightly and treat everything else as disposable.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <footer>
+    <p><b class="hi">Order of assembly.</b> Pinned tier first and live with it for a week — voice is the thing you'll use every day and it should be solid before anything else exists. Add llama-swap and LiteLLM second. Add the lease broker third, before the first training job rather than after the first collision. Agents last, because they're the most fun and the least urgent.</p>
+    <p>The compose file, llama-swap config and env template are in the download. They're a starting point with your specific numbers in them, not a finished system — the agent, worker and gpu-lease services are stubs you'll need to fill in.</p>
+  </footer>
+</main>
+
+<script>
+(function(){
+  var TOTAL = 24576;
+  var STATES = [
+    { id:'idle', label:'Idle / dictating',
+      segs:[['Voice — pinned',9216,'var(--voice)'],['Free',13824,null],['Slack',1536,null]],
+      note:'The resting state, and where the box sits most of the day. Voice responds instantly; nearly 14 GB sits available for whatever you start next.' },
+    { id:'agent', label:'Agent working',
+      segs:[['Voice — pinned',9216,'var(--voice)'],['Coder 30B',13312,'var(--elastic)'],['Slack',2048,null]],
+      note:'A local agent model is resident. The card is effectively full — research jobs queued now will wait for the ten-minute idle timeout before they get a lease.' },
+    { id:'research', label:'Training',
+      segs:[['Voice — pinned',9216,'var(--voice)'],['Training job',13824,'var(--research)'],['Slack',1536,null]],
+      note:'Agents stood down, voice untouched. Compute is shared though, not partitioned — expect dictation latency to rise while this runs unless the interlock pauses it.' },
+    { id:'heavy', label:'Heavy / diffusion',
+      segs:[['Voice — int8',4608,'var(--voice)'],['Diffusion + training',18432,'var(--research)'],['Slack',1536,null]],
+      note:'Voice dropped to a smaller ASR and a 4B cleanup model, freeing 4.5 GB. This is the dial: dictation quality falls slightly, and an 18 GB job becomes possible.' }
+  ];
+
+  var bar = document.getElementById('bar');
+  var states = document.getElementById('states');
+  var note = document.getElementById('allocNote');
+
+  function render(s){
+    bar.innerHTML = '';
+    s.segs.forEach(function(seg){
+      var d = document.createElement('div');
+      var pct = seg[1] / TOTAL * 100;
+      d.className = 'seg' + (seg[2] ? '' : ' dim') + (pct < 10 ? ' tiny' : '');
+      d.style.flex = '0 0 ' + pct + '%';
+      if (seg[2]) d.style.background = seg[2];
+      var gb = (seg[1]/1024).toFixed(1);
+      d.innerHTML = '<b>' + gb + ' GB</b>' + seg[0];
+      d.title = seg[0] + ' — ' + seg[1] + ' MB';
+      bar.appendChild(d);
+    });
+    note.textContent = s.note;
+    Array.prototype.forEach.call(states.children, function(b){
+      b.setAttribute('aria-pressed', b.dataset.id === s.id ? 'true' : 'false');
+    });
+  }
+
+  STATES.forEach(function(s){
+    var b = document.createElement('button');
+    b.type = 'button'; b.textContent = s.label; b.dataset.id = s.id;
+    b.addEventListener('click', function(){ render(s); });
+    states.appendChild(b);
+  });
+  render(STATES[0]);
+
+  // filter
+  var q = document.getElementById('q'), count = document.getElementById('count');
+  var secs = Array.prototype.slice.call(document.querySelectorAll('.sec'));
+  var rows = Array.prototype.slice.call(document.querySelectorAll('tbody tr'));
+  function apply(){
+    var t = q.value.trim().toLowerCase(), shown = 0;
+    rows.forEach(function(r){
+      var hit = !t || r.textContent.toLowerCase().indexOf(t) > -1;
+      r.classList.toggle('hidden', !hit); if (hit) shown++;
+    });
+    secs.forEach(function(s){
+      var any = s.querySelectorAll('tbody tr:not(.hidden)').length > 0;
+      var onlyCode = s.querySelector('pre') && !t;
+      s.classList.toggle('hidden', !any && !onlyCode);
+    });
+    count.textContent = t ? shown + ' of ' + rows.length : rows.length + ' entries';
+  }
+  q.addEventListener('input', apply);
+  document.getElementById('reset').addEventListener('click', function(){ q.value=''; apply(); q.focus(); });
+  apply();
+})();
+</script>
+</body>
+</html>
